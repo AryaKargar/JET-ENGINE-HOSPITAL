@@ -1,0 +1,2 @@
+artifacts_v2/** filter=lfs diff=lfs merge=lfs -text
+artifacts_fd002/** filter=lfs diff=lfs merge=lfs -text
