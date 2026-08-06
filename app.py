@@ -26,11 +26,11 @@ import warnings
 # just keeps the app's logs from being dominated by a false-alarm warning.
 warnings.filterwarnings("ignore", message="X does not have valid feature names")
 
-import gradio as gr
 import joblib
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import streamlit as st
 
 WINDOWS = [5, 10, 20]
 COLS = ["engine_id", "cycle", "op1", "op2", "op3"] + [f"sensor_{i}" for i in range(1, 22)]
@@ -266,10 +266,16 @@ def load_fd002():
     return prof
 
 
-PROFILES = {"FD001": load_fd001(), "FD002": load_fd002()}
-print("Dataset load status:")
-for name, prof in PROFILES.items():
-    print(" ", prof.summary())
+@st.cache_resource(show_spinner="Loading models and datasets...")
+def get_profiles():
+    """Load both dataset profiles once per server process. Streamlit reruns the whole
+    script on every interaction, so this is cached with st.cache_resource (models/data
+    are not picklable-safe for st.cache_data and shouldn't be re-loaded per click)."""
+    profiles = {"FD001": load_fd001(), "FD002": load_fd002()}
+    print("Dataset load status:")
+    for name, prof in profiles.items():
+        print(" ", prof.summary())
+    return profiles
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -318,8 +324,8 @@ def recommend(prof, rul_pt, rul_lo, rul_hi, probs, fused_pct, persistent_alert):
     return "CONTINUE", "no rule triggered — engine appears healthy"
 
 
-def run_inference(dataset, engine_id, cycle):
-    prof = PROFILES[dataset]
+def run_inference(dataset, engine_id, cycle, profiles):
+    prof = profiles[dataset]
     if not prof.ok:
         return None, f"{dataset} artifacts not found or failed to load: {prof.error}"
 
@@ -445,139 +451,149 @@ def make_risk_plot(result, prof):
 
 
 # ─────────────────────────────────────────────────────────────────────────
-# Gradio callbacks
+# Streamlit UI
 # ─────────────────────────────────────────────────────────────────────────
-STATUS_COLOR = {"CONTINUE": "\U0001F7E2", "INSPECT": "\U0001F7E1", "STOP": "\U0001F534"}
+STATUS_ICON = {"CONTINUE": "\U0001F7E2", "INSPECT": "\U0001F7E1", "STOP": "\U0001F534"}
 
+st.set_page_config(
+    page_title="Jet Engine Hospital — Early-Warning Dashboard",
+    page_icon="\u2708\uFE0F",
+    layout="wide",
+)
 
-def dashboard_callback(dataset, engine_id, cycle):
-    prof = PROFILES.get(dataset)
-    if prof is None or not prof.ok:
-        err = prof.error if prof else "unknown dataset"
-        return f"\u26A0\uFE0F {dataset} is not available: {err}", None, None, ""
+profiles = get_profiles()
 
-    result, err = run_inference(dataset, int(engine_id), int(cycle))
+st.title("\u2708\uFE0F Jet Engine Hospital")
+st.markdown(
+    """
+    ##### Predicting Failure Before It Happens — NASA C-MAPSS Early-Warning System
+
+    Select a dataset, engine, and cycle to see the evidence chain behind each
+    recommendation: RUL estimate with uncertainty (where available), calibrated
+    failure-horizon risk, fused anomaly percentile, and a traceable
+    CONTINUE / INSPECT / STOP decision. FD001 and FD002 were developed as
+    separate notebooks and may not export identical artifact sets — this
+    dashboard shows exactly what each one produced rather than assuming parity.
+    """
+)
+
+available_datasets = [name for name, prof in profiles.items() if prof.ok] or list(profiles.keys())
+
+# ── Sidebar controls ────────────────────────────────────────────────────
+with st.sidebar:
+    st.header("Controls")
+
+    dataset = st.selectbox("Dataset", available_datasets, key="dataset_select")
+    prof_for_choices = profiles.get(dataset)
+
+    if prof_for_choices is not None and prof_for_choices.ok and prof_for_choices.engine_ids:
+        engine_choices = prof_for_choices.engine_ids
+    else:
+        engine_choices = [1]
+
+    engine_id = st.selectbox("Engine ID", engine_choices, key="engine_select")
+
+    # Determine max cycle for the chosen engine, same logic as the Gradio version's
+    # get_max_cycle callback.
+    max_cycle = 500
+    if prof_for_choices is not None and prof_for_choices.ok:
+        sub_for_max = prof_for_choices.test_feat[prof_for_choices.test_feat.engine_id == int(engine_id)]
+        if len(sub_for_max) > 0:
+            max_cycle = int(sub_for_max["cycle"].max())
+
+    cycle = st.slider("Cycle", min_value=1, max_value=max(max_cycle, 1), value=max(max_cycle, 1), step=1, key="cycle_select")
+
+    run_clicked = st.button("Run inference", type="primary", use_container_width=True)
+
+# Run automatically on first load / whenever selections change, and also on explicit
+# button click — mirrors the Gradio app's demo.load() + run_btn.click() behavior.
+if "last_inputs" not in st.session_state:
+    st.session_state["last_inputs"] = None
+
+current_inputs = (dataset, engine_id, cycle)
+should_run = run_clicked or st.session_state["last_inputs"] != current_inputs
+st.session_state["last_inputs"] = current_inputs
+
+# ── Main panel ───────────────────────────────────────────────────────────
+prof = profiles.get(dataset)
+
+if prof is None or not prof.ok:
+    err = prof.error if prof else "unknown dataset"
+    st.warning(f"\u26A0\uFE0F {dataset} is not available: {err}")
+elif not should_run:
+    st.info("Select a dataset, engine, and cycle, then click **Run inference**.")
+else:
+    result, err = run_inference(dataset, int(engine_id), int(cycle), profiles)
     if err:
-        return f"\u26A0\uFE0F {err}", None, None, ""
+        st.warning(f"\u26A0\uFE0F {err}")
+    else:
+        status_icon = STATUS_ICON.get(result["recommendation"], "\u26AA")
 
-    status_icon = STATUS_COLOR.get(result["recommendation"], "\u26AA")
-    coverage_line = ""
-    interval_line = "not available for this dataset"
-    if result["rul_lo"] is not None:
-        interval_line = f"[{result['rul_lo']:.1f}, {result['rul_hi']:.1f}] cycles"
+        availability_note = None
+        if not (prof.has_classifiers and prof.has_anomaly and prof.has_conformal):
+            missing = []
+            if not prof.has_classifiers:
+                missing.append("failure-horizon classifiers")
+            if not prof.has_anomaly:
+                missing.append("anomaly detectors")
+            if not prof.has_conformal:
+                missing.append("conformal interval")
+            availability_note = f"This dataset's notebook did not export: {', '.join(missing)}. Those signals show as unavailable below rather than being estimated."
 
-    prob_lines = []
-    for h in (10, 20, 30):
-        if h in result["probs"]:
-            thr = prof.thresholds.get(h, float("nan"))
-            prob_lines.append(f"| P(fail \u2264 {h} cy) | {result['probs'][h]:.2f}  (thr {thr:.2f}) |")
-        else:
-            prob_lines.append(f"| P(fail \u2264 {h} cy) | not available for this dataset |")
-    prob_block = "\n".join(prob_lines)
+        st.subheader(f"{status_icon} Recommendation: {result['recommendation']}")
+        st.caption(f"**Trigger:** {result['reason']}")
+        if availability_note:
+            st.info(availability_note)
 
-    anomaly_line = f"{result['fused_pct']:.1f} / 100" if prof.has_anomaly else "not available for this dataset"
-    persist_line = ("Yes" if result["persistent_alert"] else "No") if prof.has_anomaly and prof.has_persistence else "not available for this dataset"
+        col_left, col_right = st.columns([1, 2])
 
-    availability_note = ""
-    if not (prof.has_classifiers and prof.has_anomaly and prof.has_conformal):
-        missing = []
-        if not prof.has_classifiers:
-            missing.append("failure-horizon classifiers")
-        if not prof.has_anomaly:
-            missing.append("anomaly detectors")
-        if not prof.has_conformal:
-            missing.append("conformal interval")
-        availability_note = f"\n> **Note:** this dataset's notebook did not export: {', '.join(missing)}. Those signals show as unavailable below rather than being estimated.\n"
+        with col_left:
+            st.metric("RUL point estimate", f"{result['rul_pt']:.1f} cycles")
+            if result["rul_lo"] is not None:
+                st.metric("RUL 90% interval", f"[{result['rul_lo']:.1f}, {result['rul_hi']:.1f}] cycles")
+            else:
+                st.metric("RUL 90% interval", "not available")
 
-    summary_md = f"""
-### {status_icon} Recommendation: **{result['recommendation']}**
-**Trigger:** {result['reason']}
-{availability_note}
-| Signal | Value |
-|---|---|
-| RUL point estimate | **{result['rul_pt']:.1f} cycles** |
-| RUL 90% interval | {interval_line} |
-{prob_block}
-| Anomaly percentile (fused) | {anomaly_line} |
-| Persistent alert | {persist_line} |
+            if prof.has_anomaly:
+                st.metric("Anomaly percentile (fused)", f"{result['fused_pct']:.1f} / 100")
+                st.progress(min(max(result["fused_pct"] / 100.0, 0.0), 1.0))
+            else:
+                st.metric("Anomaly percentile (fused)", "not available")
 
-**Dataset:** {dataset} · **Available signals:** {prof.summary().split(': ', 1)[1]}
-"""
-    fig_timeline = make_timeline_plot(result, prof)
-    fig_risk = make_risk_plot(result, prof)
-    max_cycle = int(result["history"]["cycle"].max())
-    hint = f"Engine {engine_id} ({dataset}) has {max_cycle} observed cycles in the test window."
-    return summary_md, fig_timeline, fig_risk, hint
+            if prof.has_anomaly and prof.has_persistence:
+                persist_line = "Yes" if result["persistent_alert"] else "No"
+                st.metric("Persistent alert", persist_line)
+            else:
+                st.metric("Persistent alert", "not available")
 
+            if result["recommendation"] == "CONTINUE":
+                st.success(f"CONTINUE — {result['reason']}")
+            elif result["recommendation"] == "INSPECT":
+                st.warning(f"INSPECT — {result['reason']}")
+            elif result["recommendation"] == "STOP":
+                st.error(f"STOP — {result['reason']}")
 
-def update_engine_choices(dataset):
-    prof = PROFILES.get(dataset)
-    if prof is None or not prof.ok or not prof.engine_ids:
-        return gr.update(choices=[1], value=1), gr.update(maximum=500, value=1)
-    eids = prof.engine_ids
-    return gr.update(choices=eids, value=eids[0]), gr.update(maximum=500, value=1)
+        with col_right:
+            st.markdown("**Failure-horizon probabilities**")
+            for h in (10, 20, 30):
+                if h in result["probs"]:
+                    thr = prof.thresholds.get(h, float("nan"))
+                    st.write(f"P(fail \u2264 {h} cy): **{result['probs'][h]:.2f}** (threshold {thr:.2f})")
+                    st.progress(min(max(result["probs"][h], 0.0), 1.0))
+                else:
+                    st.write(f"P(fail \u2264 {h} cy): not available for this dataset")
 
-
-def get_max_cycle(dataset, engine_id):
-    prof = PROFILES.get(dataset)
-    if prof is None or not prof.ok:
-        return gr.update(maximum=500)
-    sub = prof.test_feat[prof.test_feat.engine_id == int(engine_id)]
-    if len(sub) == 0:
-        return gr.update(maximum=500)
-    return gr.update(maximum=int(sub["cycle"].max()), value=int(sub["cycle"].max()))
-
-
-# ─────────────────────────────────────────────────────────────────────────
-# UI layout
-# ─────────────────────────────────────────────────────────────────────────
-available_datasets = [name for name, prof in PROFILES.items() if prof.ok] or list(PROFILES.keys())
-
-with gr.Blocks(title="Jet Engine Hospital — Early-Warning Dashboard") as demo:
-    gr.Markdown(
-        """
-        # \u2708\uFE0F Jet Engine Hospital
-        ### Predicting Failure Before It Happens — NASA C-MAPSS Early-Warning System
-
-        Select a dataset, engine, and cycle to see the evidence chain behind each
-        recommendation: RUL estimate with uncertainty (where available), calibrated
-        failure-horizon risk, fused anomaly percentile, and a traceable
-        CONTINUE / INSPECT / STOP decision. FD001 and FD002 were developed as
-        separate notebooks and may not export identical artifact sets — this
-        dashboard shows exactly what each one produced rather than assuming parity.
-        """
-    )
-
-    with gr.Row():
-        with gr.Column(scale=1):
-            dataset_dd = gr.Dropdown(choices=available_datasets, value=available_datasets[0], label="Dataset")
-            engine_dd = gr.Dropdown(
-                choices=PROFILES[available_datasets[0]].engine_ids or [1],
-                value=(PROFILES[available_datasets[0]].engine_ids or [1])[0],
-                label="Engine ID",
+            st.markdown(
+                f"**Dataset:** {dataset} · **Available signals:** {prof.summary().split(': ', 1)[1]}"
             )
-            cycle_slider = gr.Slider(minimum=1, maximum=500, step=1, value=1, label="Cycle")
-            run_btn = gr.Button("Run inference", variant="primary")
-            hint_box = gr.Markdown("")
-        with gr.Column(scale=2):
-            summary_box = gr.Markdown("Select a dataset, engine, and cycle, then click **Run inference**.")
 
-    with gr.Row():
-        timeline_plot = gr.Plot(label="Sensor timeline")
-        risk_plot = gr.Plot(label="Failure-horizon risk")
+        max_hist_cycle = int(result["history"]["cycle"].max())
+        st.caption(f"Engine {engine_id} ({dataset}) has {max_hist_cycle} observed cycles in the test window.")
 
-    dataset_dd.change(update_engine_choices, inputs=dataset_dd, outputs=[engine_dd, cycle_slider])
-    engine_dd.change(get_max_cycle, inputs=[dataset_dd, engine_dd], outputs=cycle_slider)
-    run_btn.click(
-        dashboard_callback,
-        inputs=[dataset_dd, engine_dd, cycle_slider],
-        outputs=[summary_box, timeline_plot, risk_plot, hint_box],
-    )
-    demo.load(
-        dashboard_callback,
-        inputs=[dataset_dd, engine_dd, cycle_slider],
-        outputs=[summary_box, timeline_plot, risk_plot, hint_box],
-    )
-
-if __name__ == "__main__":
-    demo.launch()
+        plot_col1, plot_col2 = st.columns(2)
+        with plot_col1:
+            fig_timeline = make_timeline_plot(result, prof)
+            st.pyplot(fig_timeline)
+        with plot_col2:
+            fig_risk = make_risk_plot(result, prof)
+            st.pyplot(fig_risk)
