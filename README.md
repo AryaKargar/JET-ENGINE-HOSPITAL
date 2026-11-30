@@ -2,7 +2,7 @@
 
 An educational predictive-maintenance project using NASA's C-MAPSS turbofan simulation data. It combines a machine-learning notebook with a Streamlit dashboard for exploring remaining useful life (RUL), failure-horizon probabilities, and anomaly signals.
 
-[Notebook](Jet_Engine_Hospital.ipynb) · [Technical report](Jet_Engine_Hospital_Technical_Report.pdf) · [Hosted demo](https://jet-engine-hospital-aryakargar.streamlit.app/)
+[Notebook](Jet_Engine_Hospital.ipynb) · [Technical report](Jet_Engine_Hospital_Technical_Report.pdf)
 
 ## What is implemented
 
@@ -57,7 +57,7 @@ Optional environment variables:
 | `FD001_ARTIFACT_DIR` | `./artifacts_v2` |
 | `FD002_ARTIFACT_DIR` | `./artifacts_fd002` |
 
-If a dataset cannot load, the app displays the load error. Check LFS downloads, paths, and the pinned dependency versions first. The hosted demo may need to wake up; availability is separate from the local setup.
+If a dataset cannot load, the app displays the load error. Check LFS downloads, paths, and the pinned dependency versions first. The local dashboard has been checked; a working public hosted demo has not been verified. Historical deployment links remain in Deploy.md.
 
 ## Validate the saved artifacts
 
