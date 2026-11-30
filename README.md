@@ -33,13 +33,15 @@ git clone https://github.com/AryaKargar/JET-ENGINE-HOSPITAL.git
 cd JET-ENGINE-HOSPITAL
 git lfs install
 git lfs pull
-python3.11 -m venv .venv
-source .venv/bin/activate
+python3.11 -m venv .venv-local
+source .venv-local/bin/activate
 python -m pip install -r requirements.txt
 python -m streamlit run app.py
 ```
 
-On Windows, activate the environment with `.venv\Scripts\activate`.
+On Windows, activate the environment with `.venv-local\Scripts\activate`.
+
+The repository currently tracks an older `.venv/` directory. The commands above create a separate `.venv-local/` environment to avoid reusing it.
 
 Run from the repository root so the relative data and model paths resolve. Download the LFS objects before launching: `artifacts_v2/` and `artifacts_fd002/` use Git LFS, including their JSON and CSV files. A file beginning with `version https://git-lfs.github.com/spec/v1` is a pointer, not the actual artifact.
 
