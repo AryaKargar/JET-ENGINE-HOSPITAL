@@ -15,7 +15,7 @@ The dashboard loads saved models; it does not train them. It adapts its controls
 
 ## Recorded evaluation
 
-These numbers are the **saved outputs in the committed notebook**, evaluated at the last observed cycle of each official test engine. They have not been independently reproduced here.
+These numbers are the **saved outputs in the committed notebook**, evaluated at the last observed cycle of each official test engine. A clean Python 3.11 artifact check reproduced MAE and RMSE for all 359 official test engines; [validation details](VALIDATION.md) distinguish this inference check from retraining.
 
 | Dataset | Test engines | RUL MAE (cycles) | RUL RMSE (cycles) | R² |
 | --- | --- | --- | --- | --- |
@@ -23,6 +23,12 @@ These numbers are the **saved outputs in the committed notebook**, evaluated at 
 | FD002 | 259 | 19.14 | 27.90 | 0.7308 |
 
 FD001's recorded interval coverage is **87.0% against a nominal 90% target**. Coverage is empirical, not a guarantee. The notebook and report contain the wider model comparisons and evaluation details.
+
+## Normalization comparison
+
+![Recorded FD002 validation MAE for global and condition-aware normalization](artifacts_fd002/global_vs_regime_mae.png)
+
+This saved notebook figure compares validation MAE under different normalization choices. Official test results are listed separately above.
 
 ## Run the dashboard locally
 
@@ -41,8 +47,6 @@ python -m streamlit run app.py
 
 On Windows, activate the environment with `.venv-local\Scripts\activate`.
 
-The repository currently tracks an older `.venv/` directory. The commands above create a separate `.venv-local/` environment to avoid reusing it.
-
 Run from the repository root so the relative data and model paths resolve. Download the LFS objects before launching: `artifacts_v2/` and `artifacts_fd002/` use Git LFS, including their JSON and CSV files. A file beginning with `version https://git-lfs.github.com/spec/v1` is a pointer, not the actual artifact.
 
 Optional environment variables:
@@ -54,6 +58,16 @@ Optional environment variables:
 | `FD002_ARTIFACT_DIR` | `./artifacts_fd002` |
 
 If a dataset cannot load, the app displays the load error. Check LFS downloads, paths, and the pinned dependency versions first. The hosted demo may need to wake up; availability is separate from the local setup.
+
+## Validate the saved artifacts
+
+From the repository root, after installing the dependencies and downloading LFS objects:
+
+```bash
+python scripts/validate_artifacts.py
+```
+
+This loads the real exported models, compares MAE/RMSE with the recorded results, and checks representative inference cases for both datasets. It rejects estimator-version mismatches and does not retrain models. `requirements-lock.txt` records the macOS ARM64 Python 3.11 environment used for validation; other platforms need compatible package builds. The saved estimators record scikit-learn 1.9.0, now matched in `requirements.txt`.
 
 ## Repository guide
 
@@ -73,7 +87,7 @@ To explore training, open the notebook in a separately configured Jupyter enviro
 - FD002's notebook classification results do not imply those classifiers are deployed in the dashboard.
 - The notebook derives the interval width from a separate calibration model and applies it to the final point model. The observed coverage should not be described as a formal coverage guarantee for the deployed model.
 - Dashboard anomaly percentiles are relative to the selected engine's history through the selected cycle. They should not be assumed identical to every notebook evaluation reference.
-- The original notebook environment and the deployment pins need a clean reproduction check before making stronger reproducibility claims.
+- The original notebook kernel differs from the validated inference environment. Full training, interval calibration, and classification evaluation have not been independently rerun.
 
 ## Data and license
 
